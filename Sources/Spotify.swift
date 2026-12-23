@@ -1,176 +1,333 @@
 import SwiftUI
-import AuthenticationServices
-import CryptoKit
 
-struct Track: Decodable {
-    struct Artist: Decodable { let name: String }
-    struct Album: Decodable { let images: [Img]? }
-    let name: String
-    let artists: [Artist]?
-    let album: Album?
-    let duration_ms: Int?
-}
+@main
+struct CarPlayerApp: App {
+    @StateObject private var spotify = Spotify()
 
-struct Img: Decodable { let url: URL }
-
-struct Playback: Decodable {
-    let is_playing: Bool
-    let progress_ms: Int?
-    let item: Track?
-}
-
-struct Playlist: Decodable {
-    let name: String
-    let uri: String
-}
-
-struct Playlists: Decodable { let items: [Playlist?] }
-struct Device: Decodable { let id: String? }
-struct Devices: Decodable { let devices: [Device] }
-struct Token: Decodable {
-    let access_token: String
-    let refresh_token: String?
-    let expires_in: Double
-}
-
-@MainActor
-final class Spotify: NSObject, ObservableObject, ASWebAuthenticationPresentationContextProviding {
-    let redirect = "cz.ondra.carplayer://callback"
-
-    @Published var loggedIn = UserDefaults.standard.string(forKey: "refresh") != nil
-    @Published var playback: Playback?
-    @Published var playlists: [Playlist] = []
-    @Published var message = ""
-
-    private var access = ""
-    private var expires = Date.distantPast
-    private var session: ASWebAuthenticationSession?
-    private var store: UserDefaults { .standard }
-
-    func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        UIApplication.shared.connectedScenes
-            .compactMap { ($0 as? UIWindowScene)?.keyWindow }
-            .first ?? ASPresentationAnchor()
-    }
-
-    private func base64(_ data: Data) -> String {
-        data.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-    }
-
-    private func query(_ values: [String: String]) -> String {
-        var c = URLComponents()
-        c.queryItems = values.map { URLQueryItem(name: $0.key, value: $0.value) }
-        return c.percentEncodedQuery ?? ""
-    }
-
-    func login(clientID: String) {
-        let id = clientID.trimmingCharacters(in: .whitespacesAndNewlines)
-        store.set(id, forKey: "client")
-
-        let verifier = base64(Data((0..<48).map { _ in UInt8.random(in: 0...255) }))
-        let challenge = base64(Data(SHA256.hash(data: Data(verifier.utf8))))
-
-        let url = "https://accounts.spotify.com/authorize?" + query([
-            "client_id": id,
-            "response_type": "code",
-            "redirect_uri": redirect,
-            "code_challenge_method": "S256",
-            "code_challenge": challenge,
-            "scope": "user-read-playback-state user-modify-playback-state playlist-read-private"
-        ])
-
-        session = ASWebAuthenticationSession(
-            url: URL(string: url)!,
-            callbackURLScheme: "cz.ondra.carplayer"
-        ) { callback, _ in
-            guard let callback,
-                  let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
-                    .queryItems?.first(where: { $0.name == "code" })?.value else { return }
-            Task { @MainActor in
-                await self.token([
-                    "grant_type": "authorization_code",
-                    "code": code,
-                    "redirect_uri": self.redirect,
-                    "code_verifier": verifier
-                ])
+    var body: some Scene {
+        WindowGroup {
+            Group {
+                if spotify.loggedIn {
+                    PlayerView()
+                } else {
+                    LoginView()
+                }
+            }
+            .environmentObject(spotify)
+            .preferredColorScheme(.dark)
+            .onAppear {
+                UIApplication.shared.isIdleTimerDisabled = true
             }
         }
-        session?.presentationContextProvider = self
-        session?.start()
     }
+}
 
-    private func token(_ values: [String: String]) async {
-        var body = values
-        body["client_id"] = store.string(forKey: "client") ?? ""
-        var request = URLRequest(url: URL(string: "https://accounts.spotify.com/api/token")!)
-        request.httpMethod = "POST"
-        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
-        request.httpBody = Data(query(body).utf8)
+struct LoginView: View {
+    @EnvironmentObject var spotify: Spotify
+    @AppStorage("client") private var clientID = ""
 
-        do {
-            let (data, _) = try await URLSession.shared.data(for: request)
-            let t = try JSONDecoder().decode(Token.self, from: data)
-            access = t.access_token
-            expires = Date().addingTimeInterval(t.expires_in - 60)
-            if let r = t.refresh_token { store.set(r, forKey: "refresh") }
-            loggedIn = true
-            message = ""
-        } catch {
-            message = "Přihlášení selhalo"
+    var body: some View {
+        ZStack {
+            LinearGradient(
+                colors: [Color(red: 0.06, green: 0.08, blue: 0.12), .black],
+                startPoint: .topLeading,
+                endPoint: .bottomTrailing
+            )
+            .ignoresSafeArea()
+
+            VStack(spacing: 20) {
+                Image(systemName: "car.fill")
+                    .font(.system(size: 46))
+                    .foregroundStyle(.white)
+                    .padding(18)
+                    .background(.ultraThinMaterial, in: Circle())
+
+                Text("CarPlayer")
+                    .font(.system(size: 38, weight: .bold, design: .rounded))
+                    .foregroundStyle(.white)
+
+                TextField("Spotify Client ID", text: $clientID)
+                    .padding()
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: 420)
+
+                Button {
+                    spotify.login(clientID: clientID)
+                } label: {
+                    Text("Přihlásit přes Spotify")
+                        .font(.headline)
+                        .foregroundStyle(.black)
+                        .frame(maxWidth: 420, minHeight: 54)
+                        .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+                }
+                .buttonStyle(PressScaleStyle())
+                .disabled(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .opacity(clientID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.5 : 1.0)
+
+                if !spotify.message.isEmpty {
+                    Text(spotify.message)
+                        .font(.footnote)
+                        .foregroundStyle(.orange)
+                }
+            }
+            .padding()
         }
     }
+}
 
-    private func call(_ path: String, _ method: String = "GET", body: Data? = nil) async -> (Data, Int) {
-        if Date() > expires, let r = store.string(forKey: "refresh") {
-            await token(["grant_type": "refresh_token", "refresh_token": r])
-        }
-        var request = URLRequest(url: URL(string: "https://api.spotify.com/v1/" + path)!)
-        request.httpMethod = method
-        request.httpBody = body
-        request.setValue("Bearer " + access, forHTTPHeaderField: "Authorization")
-        if body != nil {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        }
-        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return (Data(), 0) }
-        return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
-    }
+struct PlayerView: View {
+    @EnvironmentObject var spotify: Spotify
+    @Environment(\.openURL) private var openURL
+    @State private var showList = false
 
-    func refresh() async {
-        let (data, status) = await call("me/player")
-        if status == 200 {
-            playback = try? JSONDecoder().decode(Playback.self, from: data)
-        } else if status == 204 {
-            playback = nil
-        }
-    }
+    var body: some View {
+        let track = spotify.playback?.item
+        let playing = spotify.playback?.is_playing ?? false
+        let artworkURL = track?.album?.images?.first?.url
+        let progress = spotify.playback?.progress_ms ?? 0
+        let duration = track?.duration_ms ?? 0
 
-    func loadPlaylists() async {
-        let (data, _) = await call("me/playlists?limit=30")
-        playlists = (try? JSONDecoder().decode(Playlists.self, from: data))?.items.compactMap { $0 } ?? []
-    }
+        ZStack {
+            backgroundLayer(url: artworkURL)
 
-    func send(_ action: String, _ method: String, context: String? = nil) async {
-        let body = context.flatMap { try? JSONEncoder().encode(["context_uri": $0]) }
-        var (_, status) = await call("me/player/" + action, method, body: body)
-        if status == 404 {
-            let (data, _) = await call("me/player/devices")
-            if let id = (try? JSONDecoder().decode(Devices.self, from: data))?.devices.first?.id {
-                (_, status) = await call("me/player/\(action)?device_id=\(id)", method, body: body)
+            VStack(spacing: 0) {
+                HStack {
+                    Spacer()
+                    HStack(spacing: 12) {
+                        topIconButton(systemName: "music.note.list", label: "Playlisty") {
+                            showList = true
+                        }
+                        topIconButton(systemName: "arrow.up.forward.app", label: "Otevřít Spotify") {
+                            if let url = URL(string: "spotify:") {
+                                openURL(url)
+                            }
+                        }
+                    }
+                }
+                .padding(.horizontal, 36)
+                .padding(.top, 16)
+
+                HStack(spacing: 42) {
+                    artworkView(url: artworkURL, isPlaying: playing)
+
+                    VStack(alignment: .leading, spacing: 0) {
+                        Spacer()
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(track?.name ?? "Nic nehraje")
+                                .font(.system(size: 36, weight: .bold, design: .rounded))
+                                .foregroundStyle(.white)
+                                .lineLimit(2)
+                                .minimumScaleFactor(0.75)
+
+                            Text(track?.artists?.map(\.name).joined(separator: ", ") ?? "Spotify")
+                                .font(.system(size: 22, weight: .medium, design: .rounded))
+                                .foregroundStyle(.white.opacity(0.68))
+                                .lineLimit(1)
+                        }
+
+                        if duration > 0 {
+                            progressBar(progress: progress, duration: duration)
+                                .padding(.top, 20)
+                        }
+
+                        Spacer()
+
+                        HStack(spacing: 22) {
+                            skipButton(systemName: "backward.fill", label: "Předchozí") {
+                                await spotify.send("previous", "POST")
+                            }
+
+                            playPauseButton(isPlaying: playing) {
+                                await spotify.send(playing ? "pause" : "play", "PUT")
+                            }
+
+                            skipButton(systemName: "forward.fill", label: "Další") {
+                                await spotify.send("next", "POST")
+                            }
+                        }
+
+                        if !spotify.message.isEmpty {
+                            Text(spotify.message)
+                                .font(.footnote.weight(.medium))
+                                .foregroundStyle(.orange)
+                                .padding(.top, 12)
+                        }
+
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .padding(.horizontal, 44)
+                .padding(.bottom, 24)
             }
         }
-        message = (200..<300).contains(status) ? "" : status == 404 ? "Otevři Spotify a pusť hudbu" : "Chyba \(status)"
-        try? await Task.sleep(for: .milliseconds(450))
-        await refresh()
+        .task {
+            while !Task.isCancelled {
+                await spotify.refresh()
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        .animation(.spring(response: 0.35, dampingFraction: 0.8), value: playing)
+        .sheet(isPresented: $showList) {
+            NavigationStack {
+                List(spotify.playlists, id: \.uri) { list in
+                    Button {
+                        showList = false
+                        Task { await spotify.send("play", "PUT", context: list.uri) }
+                    } label: {
+                        Text(list.name)
+                            .font(.title3.weight(.medium))
+                            .frame(minHeight: 54)
+                    }
+                }
+                .navigationTitle("Playlisty")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Zavřít") { showList = false }
+                    }
+                    ToolbarItem(placement: .destructiveAction) {
+                        Button("Odhlásit") {
+                            showList = false
+                            spotify.logout()
+                        }
+                    }
+                }
+                .task {
+                    await spotify.loadPlaylists()
+                }
+            }
+            .preferredColorScheme(.dark)
+        }
     }
 
-    func logout() {
-        store.removeObject(forKey: "refresh")
-        access = ""
-        expires = .distantPast
-        playback = nil
-        loggedIn = false
+    @ViewBuilder
+    private func backgroundLayer(url: URL?) -> some View {
+        ZStack {
+            Color.black
+
+            if let url {
+                AsyncImage(url: url) { image in
+                    image
+                        .resizable()
+                        .scaledToFill()
+                } placeholder: {
+                    Color.black
+                }
+                .blur(radius: 58)
+                .saturation(1.35)
+                .opacity(0.55)
+            }
+
+            LinearGradient(
+                colors: [.black.opacity(0.22), .black.opacity(0.68)],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+        }
+        .ignoresSafeArea()
+    }
+
+    private func artworkView(url: URL?, isPlaying: Bool) -> some View {
+        AsyncImage(url: url) { image in
+            image
+                .resizable()
+                .scaledToFill()
+        } placeholder: {
+            ZStack {
+                RoundedRectangle(cornerRadius: 28, style: .continuous)
+                    .fill(.white.opacity(0.08))
+                Image(systemName: "music.note")
+                    .font(.system(size: 64, weight: .light))
+                    .foregroundStyle(.white.opacity(0.35))
+            }
+        }
+        .frame(width: 260, height: 260)
+        .clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.45), radius: isPlaying ? 28 : 12, x: 0, y: 14)
+        .scaleEffect(isPlaying ? 1.0 : 0.92)
+    }
+
+    private func progressBar(progress: Int, duration: Int) -> some View {
+        let ratio = min(max(Double(progress) / Double(max(duration, 1)), 0), 1)
+        return VStack(spacing: 6) {
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule()
+                        .fill(.white.opacity(0.2))
+                    Capsule()
+                        .fill(.white.opacity(0.9))
+                        .frame(width: geo.size.width * ratio)
+                }
+            }
+            .frame(height: 5)
+
+            HStack {
+                Text(formatTime(progress))
+                Spacer()
+                Text(formatTime(duration))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.white.opacity(0.55))
+        }
+        .frame(maxWidth: 320)
+    }
+
+    private func formatTime(_ ms: Int) -> String {
+        let totalSeconds = max(ms / 1000, 0)
+        return String(format: "%d:%02d", totalSeconds / 60, totalSeconds % 60)
+    }
+
+    private func topIconButton(systemName: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: systemName)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.9))
+                .frame(width: 44, height: 44)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func skipButton(systemName: String, label: String, action: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            Image(systemName: systemName)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(.white)
+                .frame(width: 84, height: 84)
+                .background(.ultraThinMaterial, in: Circle())
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(label)
+    }
+
+    private func playPauseButton(isPlaying: Bool, action: @escaping () async -> Void) -> some View {
+        Button {
+            Task { await action() }
+        } label: {
+            Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                .font(.system(size: 38, weight: .bold))
+                .foregroundStyle(.black)
+                .frame(width: 98, height: 98)
+                .background(.white, in: Circle())
+                .shadow(color: .black.opacity(0.25), radius: 14, x: 0, y: 6)
+        }
+        .buttonStyle(PressScaleStyle())
+        .accessibilityLabel(isPlaying ? "Pauza" : "Přehrát")
+    }
+}
+
+struct PressScaleStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1.0)
+            .opacity(configuration.isPressed ? 0.85 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
     }
 }
