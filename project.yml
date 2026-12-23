@@ -1,0 +1,25 @@
+name: CarPlayer
+options:
+  bundleIdPrefix: cz.ondra
+targets:
+  CarPlayer:
+    type: application
+    platform: iOS
+    deploymentTarget: "17.0"
+    sources:
+      - Sources
+    scheme: {}
+    settings:
+      SWIFT_VERSION: "5.0"
+      TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: Info.plist
+      properties:
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        CFBundleURLTypes:
+          - CFBundleURLName: cz.ondra.carplayer
+            CFBundleURLSchemes:
+              - cz.ondra.carplayer
